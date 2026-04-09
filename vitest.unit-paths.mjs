@@ -30,6 +30,7 @@ export const boundaryTestFiles = [
   "test/plugin-extension-import-boundary.test.ts",
   "test/web-fetch-provider-boundary.test.ts",
   "test/web-search-provider-boundary.test.ts",
+  "test/web-search-routing-chain.test.ts",
 ];
 
 export const bundledPluginDependentUnitTestFiles = [

@@ -1,0 +1,941 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenClaw Log Viewer</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #111827;
+        --panel: #1f2937;
+        --panel-2: #0f172a;
+        --text: #e5e7eb;
+        --muted: #94a3b8;
+        --line: #334155;
+        --accent: #60a5fa;
+        --accent-2: #22c55e;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        padding: 16px 20px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+      }
+      .toolbar, .actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      button {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 8px 12px;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--accent); }
+      .layout {
+        display: grid;
+        grid-template-columns: 360px 1fr;
+        min-height: calc(100vh - 73px);
+      }
+      .sidebar, .content {
+        padding: 16px;
+      }
+      .sidebar {
+        border-right: 1px solid var(--line);
+        background: var(--panel-2);
+        overflow: auto;
+      }
+      .content {
+        overflow: auto;
+      }
+      .section-title {
+        margin: 0 0 10px;
+        font-size: 13px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+      .list {
+        display: grid;
+        gap: 10px;
+      }
+      .card {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        padding: 12px;
+      }
+      .card.active {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent) inset;
+      }
+      .run-title {
+        font-size: 13px;
+        font-weight: 700;
+        margin: 0 0 6px;
+        word-break: break-all;
+      }
+      .meta, .hint {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .pill-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+      }
+      .pill {
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 12px;
+        border: 1px solid var(--line);
+      }
+      .pill.provider { border-color: var(--accent); color: #bfdbfe; }
+      .pill.tool { border-color: var(--accent-2); color: #bbf7d0; }
+      .pill.status { border-color: #f59e0b; color: #fde68a; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .divider {
+        height: 1px;
+        background: var(--line);
+        margin: 16px 0;
+      }
+      .metric {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        padding: 12px;
+      }
+      .metric-label {
+        color: var(--muted);
+        font-size: 12px;
+        margin-bottom: 4px;
+      }
+      .metric-value {
+        font-size: 14px;
+        word-break: break-word;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 12px;
+      }
+      th, td {
+        border-bottom: 1px solid var(--line);
+        padding: 10px 8px;
+        vertical-align: top;
+        text-align: left;
+        font-size: 13px;
+      }
+      th { color: var(--muted); font-weight: 600; }
+      code, pre, textarea {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      textarea {
+        width: 100%;
+        min-height: 220px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #020617;
+        color: var(--text);
+        padding: 12px;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin-top: 16px;
+      }
+      .empty {
+        color: var(--muted);
+        border: 1px dashed var(--line);
+        border-radius: 10px;
+        padding: 20px;
+      }
+      .danger { color: var(--danger); }
+      details.trace-panel {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        margin-bottom: 12px;
+        overflow: hidden;
+      }
+      details.trace-panel > summary {
+        cursor: pointer;
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      details.trace-panel > summary::-webkit-details-marker { display: none; }
+      details.trace-panel[open] > summary { border-bottom: 1px solid var(--line); }
+      .trace-summary-title { min-width: 0; }
+      button.trace-copy-btn {
+        flex-shrink: 0;
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 6px;
+      }
+      button.trace-copy-btn.done {
+        border-color: var(--accent-2);
+        color: #bbf7d0;
+      }
+      .trace-panel-static {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        margin-bottom: 12px;
+        overflow: hidden;
+      }
+      .trace-panel-static .trace-panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        border-bottom: 1px solid var(--line);
+      }
+      .trace-panel-static .trace-panel-body { padding: 12px; border-bottom: none; }
+      .trace-panel-body { padding: 12px; }
+      pre.json-pre {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 420px;
+        overflow: auto;
+      }
+      .log-card-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .log-card {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #21382d;
+        overflow: hidden;
+      }
+      details.log-card > summary {
+        list-style: none;
+        cursor: pointer;
+      }
+      details.log-card > summary::-webkit-details-marker { display: none; }
+      .log-card.full-width {
+        margin-bottom: 12px;
+      }
+      .log-card-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        border-bottom: 1px solid var(--line);
+      }
+      .log-card-header .trace-copy-btn {
+        align-self: flex-start;
+        margin-left: auto;
+      }
+      details.log-card > summary .log-card-header {
+        border-bottom: none;
+      }
+      details.log-card[open] > summary .log-card-header {
+        border-bottom: 1px solid var(--line);
+      }
+      .log-card-title-block {
+        min-width: 0;
+      }
+      .log-card-title {
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .log-card-kicker {
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.35;
+      }
+      .log-card-desc {
+        margin-top: 10px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .log-card-body {
+        padding: 12px;
+      }
+      .log-card-body.scroll-x {
+        overflow: auto;
+      }
+      .run-card-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .run-card-head input { margin-top: 4px; flex-shrink: 0; }
+      .batch-bar {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .batch-bar .hint { font-size: 12px; color: var(--muted); }
+      @media (max-width: 980px) {
+        .layout { grid-template-columns: 1fr; }
+        .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
+        .split { grid-template-columns: 1fr; }
+        .log-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      @media (max-width: 640px) {
+        .log-card-grid { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>OpenClaw Log Viewer</h1>
+        <div id="logs-dir" class="hint"></div>
+      </div>
+      <div class="toolbar">
+        <button id="refresh-button">Refresh</button>
+        <button id="truncate-logs-button">Truncate Logs</button>
+        <button id="delete-logs-button">Delete Logs</button>
+        <span id="status" class="hint">Loading…</span>
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <h2 class="section-title">Tool Trace Runs</h2>
+        <div id="runs" class="list"></div>
+        <h2 class="section-title" style="margin-top:16px;">Log Files</h2>
+        <div id="files" class="list"></div>
+      </aside>
+      <main class="content">
+        <div id="detail"></div>
+      </main>
+    </div>
+    <script>
+      const state = {
+        runs: [],
+        files: [],
+        selectedRunId: null,
+        selectedFileName: null,
+        /** @type {Set<string>} */
+        specAgentRunIds: new Set(),
+      };
+
+      const statusEl = document.getElementById("status");
+      const runsEl = document.getElementById("runs");
+      const filesEl = document.getElementById("files");
+      const detailEl = document.getElementById("detail");
+      const logsDirEl = document.getElementById("logs-dir");
+
+      async function getJson(url) {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        return res.json();
+      }
+
+      async function postJson(url) {
+        const res = await fetch(url, { method: "POST" });
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        return res.json();
+      }
+
+      async function copyText(text) {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          return;
+        }
+        const area = document.createElement("textarea");
+        area.value = text;
+        document.body.append(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+
+      function formatDate(value) {
+        if (!value) return "—";
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+      }
+
+      function renderRuns() {
+        if (!state.runs.length) {
+          runsEl.innerHTML = '<div class="empty">No tool-trace runs found yet.</div>';
+          return;
+        }
+        runsEl.innerHTML = "";
+        for (const run of state.runs) {
+          const entryId = run.entryId ?? run.runId;
+          const card = document.createElement("button");
+          card.className = "card" + (entryId === state.selectedRunId ? " active" : "");
+          card.style.textAlign = "left";
+          const outcome = run.enrichment?.traceSummary?.outcome ?? "—";
+          const checked = state.specAgentRunIds.has(entryId) ? "checked" : "";
+          card.innerHTML = `
+            <div class="run-card-head">
+              <input type="checkbox" data-spec-run="${escapeHtml(entryId)}" ${checked} aria-label="Use in Spec build" />
+              <div style="flex:1;min-width:0">
+                <div class="run-title">${run.runId}</div>
+                <div class="meta">contractorId: ${run.contractorId ?? "—"}</div>
+                <div class="meta">${formatDate(run.startedAt)} · ${run.steps} steps · <strong>${outcome}</strong>${run.occurrence > 1 ? ` · occurrence ${run.occurrence}` : ""}</div>
+                <div class="pill-row">
+                  ${run.providers.map((provider) => `<span class="pill provider">${provider}</span>`).join("")}
+                  ${run.tools.slice(0, 3).map((tool) => `<span class="pill tool">${tool}</span>`).join("")}
+                </div>
+              </div>
+            </div>
+          `;
+          const cb = card.querySelector("input[type=checkbox]");
+          cb.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (cb.checked) {
+              state.specAgentRunIds.add(entryId);
+            } else {
+              state.specAgentRunIds.delete(entryId);
+            }
+            statusEl.textContent = `Spec build queue: ${state.specAgentRunIds.size} run(s)`;
+          });
+          card.addEventListener("click", () => {
+            state.selectedRunId = entryId;
+            state.selectedFileName = null;
+            renderRuns();
+            renderFiles();
+            void renderRunDetail();
+          });
+          runsEl.append(card);
+        }
+
+      }
+
+      function renderFiles() {
+        if (!state.files.length) {
+          filesEl.innerHTML = '<div class="empty">No log files found.</div>';
+          return;
+        }
+        filesEl.innerHTML = "";
+        for (const file of state.files) {
+          const card = document.createElement("button");
+          card.className = "card" + (file.name === state.selectedFileName ? " active" : "");
+          card.style.textAlign = "left";
+          card.innerHTML = `
+            <div class="run-title">${file.name}</div>
+            <div class="meta">${file.type} · ${file.size.toLocaleString()} bytes</div>
+            <div class="meta">${formatDate(file.modifiedAt)}</div>
+          `;
+          card.addEventListener("click", () => {
+            state.selectedFileName = file.name;
+            state.selectedRunId = null;
+            renderRuns();
+            renderFiles();
+            void renderFileDetail();
+          });
+          filesEl.append(card);
+        }
+      }
+
+      async function renderRunDetail() {
+        const runId = state.selectedRunId || state.runs[0]?.entryId || state.runs[0]?.runId;
+        if (!runId) {
+          detailEl.innerHTML = '<div class="empty">Select a run to inspect it.</div>';
+          return;
+        }
+        state.selectedRunId = runId;
+        const run = await getJson(`/api/runs/${encodeURIComponent(runId)}`);
+        const extract = await getJson(`/api/runs/${encodeURIComponent(runId)}/extract`);
+        const enrichment = run.enrichment ?? {};
+        const ts = enrichment.traceSummary ?? {};
+        const traceSummaryJson = JSON.stringify(ts, null, 2);
+        const decisionLogJson = JSON.stringify(enrichment.decision_log ?? [], null, 2);
+        const fieldResolutionJson = JSON.stringify(enrichment.field_resolution ?? {}, null, 2);
+        const conflictsJson = JSON.stringify(enrichment.conflicts ?? [], null, 2);
+        const candidateOutcomesJson = JSON.stringify(enrichment.candidate_outcomes ?? [], null, 2);
+        const resolutionSummaryJson = JSON.stringify(enrichment.resolution_summary ?? {}, null, 2);
+        const reviewJson = JSON.stringify(
+          {
+            reviewed_by_human: enrichment.reviewed_by_human ?? false,
+            review_status: enrichment.review_status ?? "pending",
+            review_notes: enrichment.review_notes ?? "",
+          },
+          null,
+          2,
+        );
+        const SPEC_SCHEMA = "openclaw.specAgent.enrichment.v3";
+        const specPayload =
+          extract.specAgentEnrichment ??
+          (enrichment
+            ? {
+                schemaVersion: SPEC_SCHEMA,
+                generatedAt: new Date().toISOString(),
+                run: {
+                  runId: run.runId,
+                  contractorId: run.contractorId ?? null,
+                  startedAt: run.startedAt ?? null,
+                  endedAt: run.endedAt ?? null,
+                },
+                enrichment,
+                rawJsonlExtract: { archivalOnly: true, content: extract.jsonl ?? "" },
+              }
+            : {});
+        const specJson = JSON.stringify(specPayload, null, 2);
+        const toolStepsJson = JSON.stringify(run.events ?? [], null, 2);
+        const rawJsonlText =
+          typeof extract.specAgentEnrichment?.rawJsonlExtract?.content === "string"
+            ? extract.specAgentEnrichment.rawJsonlExtract.content
+            : extract.jsonl ?? "";
+
+        detailEl.innerHTML = `
+          ${run.events.length === 0 ? `<div class="empty" style="margin-bottom:12px">This run has no tool-trace steps (empty <code>toolTrace.steps</code>). The model may have used provider-native search, or tracing may be reading a different logs directory than the gateway. Confirm the header shows your real logs dir (set <code>OPENCLAW_LOG_VIEWER_DIR</code> or run <code>webstart.sh</code> so <code>OPENCLAW_CONFIG_DIR/logs</code> is used).</div>` : ""}
+          <div class="grid">
+            <div class="metric"><div class="metric-label">Run ID</div><div class="metric-value">${run.runId}</div></div>
+            <div class="metric"><div class="metric-label">Contractor ID</div><div class="metric-value">${run.contractorId ?? "—"}</div></div>
+            <div class="metric"><div class="metric-label">Started</div><div class="metric-value">${formatDate(run.startedAt)}</div></div>
+            <div class="metric"><div class="metric-label">Ended</div><div class="metric-value">${formatDate(run.endedAt)}</div></div>
+            <div class="metric"><div class="metric-label">Steps</div><div class="metric-value">${run.steps}</div></div>
+            <div class="metric"><div class="metric-label">Outcome</div><div class="metric-value">${ts.outcome ?? "—"}</div></div>
+            <div class="metric"><div class="metric-label">Outcome Reason</div><div class="metric-value">${ts.outcome_reason ?? "—"}</div></div>
+            <div class="metric"><div class="metric-label">Fields Found</div><div class="metric-value">${ts.fields_found_count ?? "—"}</div></div>
+            <div class="metric"><div class="metric-label">Fields Missing</div><div class="metric-value">${ts.fields_missing_count ?? "—"}</div></div>
+            <div class="metric"><div class="metric-label">Official Site Found</div><div class="metric-value">${String(ts.official_site_found ?? false)}</div></div>
+            <div class="metric"><div class="metric-label">Directory Fallback Used</div><div class="metric-value">${String(ts.directory_fallback_used ?? false)}</div></div>
+            <div class="metric"><div class="metric-label">Fetched Candidates</div><div class="metric-value">${ts.fetched_candidate_count ?? 0}</div></div>
+            <div class="metric"><div class="metric-label">Provider Escalations</div><div class="metric-value">${ts.escalated_provider_count ?? 0}</div></div>
+            <div class="metric"><div class="metric-label">Extractor Escalations</div><div class="metric-value">${ts.escalated_extractor_count ?? 0}</div></div>
+            <div class="metric"><div class="metric-label">Providers</div><div class="metric-value">${run.providers.join(", ") || "—"}</div></div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="log-card-grid">
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">traceSummary</div>
+                    <div class="log-card-kicker">Start here</div>
+                    <div class="log-card-desc">Run-level summary, outcome, strategy, and high-signal counters.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="traceSummary" aria-label="Copy traceSummary JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(traceSummaryJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">resolution_summary</div>
+                    <div class="log-card-kicker">Quick answer</div>
+                    <div class="log-card-desc">Compact machine-readable summary of resolved and unresolved target fields.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="resolutionSummary" aria-label="Copy resolution summary JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(resolutionSummaryJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">field_resolution</div>
+                    <div class="log-card-kicker">Per-field detail</div>
+                    <div class="log-card-desc">Per-field status, candidate counts, likely best source, and unresolved reasons.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="fieldResolution" aria-label="Copy field resolution JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(fieldResolutionJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">decision_log</div>
+                    <div class="log-card-kicker">Reasoning trail</div>
+                    <div class="log-card-desc">Why candidates, providers, and field outcomes were chosen or rejected.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="decisionLog" aria-label="Copy decision log JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(decisionLogJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">candidate_outcomes</div>
+                    <div class="log-card-kicker">Candidate status</div>
+                    <div class="log-card-desc">Status of each fetched candidate: promising, inconclusive, or rejected.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="candidateOutcomes" aria-label="Copy candidate outcomes JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(candidateOutcomesJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">conflicts</div>
+                    <div class="log-card-kicker">Contradictions</div>
+                    <div class="log-card-desc">Competing values and domain disagreements found during investigation.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="conflicts" aria-label="Copy conflicts JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(conflictsJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">human_review</div>
+                    <div class="log-card-kicker">Human override</div>
+                    <div class="log-card-desc">Manual review state, notes, and approval status for the run.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="review" aria-label="Copy human review JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(reviewJson)}</pre>
+              </div>
+            </details>
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">toolTrace steps</div>
+                    <div class="log-card-kicker">Full evidence · ${run.events.length} normalized</div>
+                    <div class="log-card-desc">Normalized step-by-step tool events, routing attempts, and extracted signals.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="toolSteps" aria-label="Copy tool steps as JSON">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body scroll-x">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Step</th>
+                      <th>Tool</th>
+                      <th>Status</th>
+                      <th>result_state</th>
+                      <th>Fields</th>
+                      <th>Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${run.events.map((event) => {
+                      const fields = [
+                        event.query_pattern ? `pattern:${event.query_pattern}` : "",
+                        event.provider ? `provider:${event.provider}` : "",
+                        event.provider_used ? `provider_used:${event.provider_used}` : "",
+                        Array.isArray(event.provider_chain_attempted) && event.provider_chain_attempted.length
+                          ? `provider_chain:${event.provider_chain_attempted.join(",")}`
+                          : "",
+                        Array.isArray(event.routing_attempts) && event.routing_attempts.length
+                          ? `routing:${event.routing_attempts.map((a) => `${a.provider}→${a.result_state}${a.skipped ? "(skip)" : ""}`).join(", ")}`
+                          : "",
+                        event.result_count != null ? `count:${event.result_count}` : "",
+                        Array.isArray(event.top_domains) && event.top_domains.length
+                          ? `domains:${event.top_domains.join(",")}`
+                          : "",
+                        event.http_status != null ? `http:${event.http_status}` : "",
+                        event.source_url ? `url:${event.source_url}` : "",
+                        event.domain ? `host:${event.domain}` : "",
+                        event.candidate_type ? `type:${event.candidate_type}` : "",
+                        event.source_kind ? `source_kind:${event.source_kind}` : "",
+                        event.trust_tier ? `trust:${event.trust_tier}` : "",
+                        event.identity_match ? `identity:${event.identity_match}` : "",
+                        event.geography_match ? `geography:${event.geography_match}` : "",
+                        event.extractor_used ? `extractor:${event.extractor_used}` : "",
+                        Array.isArray(event.extractor_chain_attempted) && event.extractor_chain_attempted.length
+                          ? `extractor_chain:${event.extractor_chain_attempted.join(",")}`
+                          : "",
+                        Array.isArray(event.signals_found) && event.signals_found.length
+                          ? `signals_found:${event.signals_found.join(",")}`
+                          : "",
+                        Array.isArray(event.usable_for_fields) && event.usable_for_fields.length
+                          ? `usable_for:${event.usable_for_fields.join(",")}`
+                          : "",
+                      ].filter(Boolean).join(" · ");
+                      return `
+                  <tr>
+                    <td>${event.step_number ?? "—"}</td>
+                    <td>${event.tool ?? "—"}</td>
+                    <td>${event.status ?? "—"}</td>
+                    <td>${event.result_state ?? "—"}</td>
+                    <td><code>${escapeHtml(fields || "—")}</code></td>
+                    <td><code>${escapeHtml(event.normalized_output_summary ?? "")}</code></td>
+                  </tr>`;
+                    }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">SpecAgent enrichment JSON</div>
+                    <div class="log-card-kicker">Export payload</div>
+                    <div class="log-card-desc">Complete machine-facing export payload for downstream SpecAgent consumers.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="specAgent" aria-label="Copy SpecAgent contract">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <pre class="json-pre">${escapeHtml(specJson)}</pre>
+              </div>
+            </details>
+
+            <details class="log-card">
+              <summary>
+                <div class="log-card-header">
+                  <div class="log-card-title-block">
+                    <div class="log-card-title">Raw JSONL extract</div>
+                    <div class="log-card-kicker">Raw debug source</div>
+                    <div class="log-card-desc">Original trace lines for debugging and archival reference.</div>
+                  </div>
+                  <button type="button" class="trace-copy-btn" data-trace-copy="jsonl" aria-label="Copy JSONL extract">Copy</button>
+                </div>
+              </summary>
+              <div class="log-card-body">
+                <textarea readonly style="min-height:280px">${escapeHtml(rawJsonlText)}</textarea>
+              </div>
+            </details>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="trace-panel-static">
+            <div class="trace-panel-header">
+              <span>Flat copy-paste summary</span>
+              <button type="button" class="trace-copy-btn" data-trace-copy="flat" aria-label="Copy flat summary">Copy</button>
+            </div>
+            <div class="trace-panel-body">
+              <textarea readonly style="min-height:260px">${escapeHtml(extract.summary)}</textarea>
+            </div>
+          </div>
+        `;
+        const copyPayloads = {
+          traceSummary: traceSummaryJson,
+          decisionLog: decisionLogJson,
+          fieldResolution: fieldResolutionJson,
+          conflicts: conflictsJson,
+          candidateOutcomes: candidateOutcomesJson,
+          resolutionSummary: resolutionSummaryJson,
+          review: reviewJson,
+          toolSteps: toolStepsJson,
+          specAgent: specJson,
+          jsonl: rawJsonlText,
+          flat: extract.summary ?? "",
+        };
+        const copyLabels = {
+          traceSummary: "traceSummary JSON",
+          decisionLog: "decision log JSON",
+          fieldResolution: "field resolution JSON",
+          conflicts: "conflicts JSON",
+          candidateOutcomes: "candidate outcomes JSON",
+          resolutionSummary: "resolution summary JSON",
+          review: "human review JSON",
+          toolSteps: "tool steps JSON",
+          specAgent: "SpecAgent contract",
+          jsonl: "JSONL extract",
+          flat: "flat summary",
+        };
+        for (const btn of detailEl.querySelectorAll("[data-trace-copy]")) {
+          const stop = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          };
+          btn.addEventListener("mousedown", stop);
+          btn.addEventListener("click", async (e) => {
+            stop(e);
+            const key = btn.getAttribute("data-trace-copy");
+            const text = copyPayloads[key];
+            if (text == null) {
+              return;
+            }
+            await copyText(text);
+            statusEl.textContent = `Copied ${copyLabels[key] ?? key} for ${run.runId}`;
+            btn.textContent = "Done";
+            btn.classList.add("done");
+            window.setTimeout(() => {
+              btn.textContent = "Copy";
+              btn.classList.remove("done");
+            }, 1000);
+          });
+        }
+        renderRuns();
+      }
+
+      async function renderFileDetail() {
+        const fileName = state.selectedFileName || state.files[0]?.name;
+        if (!fileName) {
+          detailEl.innerHTML = '<div class="empty">Select a file to inspect it.</div>';
+          return;
+        }
+        state.selectedFileName = fileName;
+        const file = await getJson(`/api/file?name=${encodeURIComponent(fileName)}`);
+        detailEl.innerHTML = `
+          <div class="actions">
+            <button id="copy-file">Copy File Content</button>
+          </div>
+          <div class="metric">
+            <div class="metric-label">File</div>
+            <div class="metric-value">${file.name}</div>
+          </div>
+          <div style="margin-top:16px;">
+            <textarea readonly>${escapeHtml(file.content)}</textarea>
+          </div>
+        `;
+        document.getElementById("copy-file").addEventListener("click", async () => {
+          await copyText(file.content);
+          statusEl.textContent = `Copied ${file.name}`;
+        });
+        renderFiles();
+      }
+
+      function escapeHtml(value) {
+        return String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;");
+      }
+
+      async function refresh() {
+        statusEl.textContent = "Loading…";
+        const [runsRes, filesRes, health] = await Promise.all([
+          getJson("/api/runs"),
+          getJson("/api/files"),
+          getJson("/api/health"),
+        ]);
+        state.runs = runsRes.runs;
+        state.files = filesRes.files;
+        const dir = health.logsDir || runsRes.logsDir || filesRes.logsDir;
+        const tt =
+          typeof health.toolTraceBytes === "number" && health.toolTraceBytes > 0
+            ? ` · tool-trace.jsonl ${health.toolTraceBytes} bytes`
+            : typeof health.toolTraceBytes === "number"
+              ? " · tool-trace.jsonl empty/missing"
+              : "";
+        logsDirEl.textContent = `Logs dir: ${dir}${tt}`;
+        renderRuns();
+        renderFiles();
+        if (state.selectedRunId || state.runs.length) {
+          state.selectedFileName = null;
+          await renderRunDetail();
+        } else if (state.selectedFileName || state.files.length) {
+          state.selectedRunId = null;
+          await renderFileDetail();
+        } else {
+          detailEl.innerHTML = '<div class="empty">No logs found yet.</div>';
+        }
+        statusEl.textContent = `Loaded ${state.runs.length} runs and ${state.files.length} files`;
+      }
+
+      document.getElementById("refresh-button").addEventListener("click", () => {
+        void refresh();
+      });
+
+      document.getElementById("truncate-logs-button").addEventListener("click", async () => {
+        if (!window.confirm("Truncate all visible .jsonl/.log files in the log viewer directory?")) {
+          return;
+        }
+        const payload = await postJson("/api/logs/truncate");
+        state.selectedRunId = null;
+        state.selectedFileName = null;
+        await refresh();
+        statusEl.textContent = `Truncated ${payload.count ?? 0} log file(s).`;
+      });
+
+      document.getElementById("delete-logs-button").addEventListener("click", async () => {
+        if (
+          !window.confirm(
+            "Delete all visible .jsonl/.log files in the log viewer directory? This removes archived log data as well.",
+          )
+        ) {
+          return;
+        }
+        const payload = await postJson("/api/logs/delete");
+        state.selectedRunId = null;
+        state.selectedFileName = null;
+        await refresh();
+        statusEl.textContent = `Deleted ${payload.count ?? 0} log file(s).`;
+      });
+
+      void refresh().catch((error) => {
+        statusEl.innerHTML = `<span class="danger">${escapeHtml(error.message || String(error))}</span>`;
+      });
+    </script>
+  </body>
+</html>

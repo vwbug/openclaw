@@ -15,7 +15,12 @@
 ARG OPENCLAW_EXTENSIONS=""
 ARG OPENCLAW_VARIANT=default
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR=extensions
-ARG OPENCLAW_DOCKER_APT_UPGRADE=1
+# Fast local builds: skip distro upgrade unless explicitly enabled (release CI passes 1).
+ARG OPENCLAW_DOCKER_APT_UPGRADE=0
+# Keep the real Control UI in local images; skipping it makes the container unusable
+# for browser-based access. Leave QA optional because it is not required at runtime.
+ARG OPENCLAW_BUILD_UI=1
+ARG OPENCLAW_BUILD_QA=0
 ARG OPENCLAW_NODE_BOOKWORM_IMAGE="node:24-bookworm@sha256:3a09aa6354567619221ef6c45a5051b671f953f0a1924d1f819ffb236e520e6b"
 ARG OPENCLAW_NODE_BOOKWORM_DIGEST="sha256:3a09aa6354567619221ef6c45a5051b671f953f0a1924d1f819ffb236e520e6b"
 ARG OPENCLAW_NODE_BOOKWORM_SLIM_IMAGE="node:24-bookworm-slim@sha256:e8e2e91b1378f83c5b2dd15f0247f34110e2fe895f6ca7719dbb780f929368eb"
@@ -42,6 +47,8 @@ RUN mkdir -p /out && \
 # ── Stage 2: Build ──────────────────────────────────────────────
 FROM ${OPENCLAW_NODE_BOOKWORM_IMAGE} AS build
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
+ARG OPENCLAW_BUILD_UI=1
+ARG OPENCLAW_BUILD_QA=0
 
 # Install Bun (required for build scripts). Retry the whole bootstrap flow to
 # tolerate transient 5xx failures from bun.sh/GitHub during CI image builds.
@@ -96,13 +103,15 @@ RUN pnpm canvas:a2ui:bundle || \
 RUN pnpm build:docker
 # Force pnpm for UI build (Bun may fail on ARM/Synology architectures)
 ENV OPENCLAW_PREFER_PNPM=1
-RUN pnpm ui:build
-RUN pnpm qa:lab:build
+RUN if [ "${OPENCLAW_BUILD_UI:-1}" != "0" ]; then pnpm ui:build; fi
+RUN if [ "${OPENCLAW_BUILD_QA:-0}" != "0" ]; then pnpm qa:lab:build; fi
 
-# Prune dev dependencies and strip build-only metadata before copying
-# runtime assets into the final image.
+# Production node_modules: reinstall prod-only deps using the pnpm store cache
+# (faster than `pnpm prune --prod` on large workspaces).
 FROM build AS runtime-assets
-RUN CI=true pnpm prune --prod && \
+RUN --mount=type=cache,id=openclaw-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
+    rm -rf node_modules && \
+    CI=true pnpm install --prod --frozen-lockfile --prefer-offline && \
     find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
 
 # ── Runtime base images ─────────────────────────────────────────
@@ -120,7 +129,7 @@ LABEL org.opencontainers.image.base.name="docker.io/library/node:24-bookworm-sli
 FROM base-${OPENCLAW_VARIANT}
 ARG OPENCLAW_VARIANT
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
-ARG OPENCLAW_DOCKER_APT_UPGRADE
+ARG OPENCLAW_DOCKER_APT_UPGRADE=0
 
 # OCI base-image metadata for downstream image consumers.
 # If you change these annotations, also update:
@@ -137,12 +146,12 @@ WORKDIR /app
 
 # Install system utilities present in bookworm but missing in bookworm-slim.
 # On the full bookworm image these are already installed (apt-get is a no-op).
-# Smoke workflows can opt out of distro upgrades to cut repeated CI time while
-# keeping the default runtime image behavior unchanged.
+# Distro upgrades are off by default for fast local rebuilds; enable with
+# OPENCLAW_DOCKER_APT_UPGRADE=1 (release images set this in CI).
 RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=openclaw-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
     apt-get update && \
-    if [ "${OPENCLAW_DOCKER_APT_UPGRADE}" != "0" ]; then \
+    if [ "${OPENCLAW_DOCKER_APT_UPGRADE:-0}" != "0" ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends; \
     fi && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

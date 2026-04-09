@@ -5,6 +5,12 @@ import { logDebug } from "../../logger.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
 import { wrapExternalContent, wrapWebContent } from "../../security/external-content.js";
 import { resolveWebFetchDefinition } from "../../web-fetch/runtime.js";
+import {
+  classifyWebFetchPayloadForRouting,
+  normalizeContinueOnList,
+  shouldContinueRouting,
+  type WebToolResultState,
+} from "../../web-tools/result-state.js";
 import { stringEnum } from "../schema/typebox.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readNumberParam, readStringParam } from "./common.js";
@@ -44,6 +50,101 @@ const DEFAULT_FETCH_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
 const FETCH_CACHE = new Map<string, CacheEntry<Record<string, unknown>>>();
+
+/** Thrown from local fetch when `providerFallbackBehavior: "routed_local"` so a router can escalate. */
+export class RoutableWebFetchError extends Error {
+  readonly resultState: WebToolResultState;
+  constructor(message: string, resultState: WebToolResultState) {
+    super(message);
+    this.name = "RoutableWebFetchError";
+    this.resultState = resultState;
+  }
+}
+
+const DEFAULT_FETCH_ROUTING_CHAIN = ["local", "firecrawl", "browser"] as const;
+const DEFAULT_FETCH_ROUTING_CONTINUE: WebToolResultState[] = [
+  "no_results",
+  "http_error",
+  "blocked",
+];
+
+export type WebFetchRoutingAttempt = {
+  provider: string;
+  result_state: WebToolResultState;
+  tookMs?: number;
+  skipped?: boolean;
+  reason?: string;
+  error?: string;
+};
+
+function readFetchRoutingRaw(fetchCfg: WebFetchConfig | undefined): {
+  chain: string[];
+  continueOn: WebToolResultState[];
+} | null {
+  if (!fetchCfg || typeof fetchCfg !== "object") {
+    return null;
+  }
+  const r = (fetchCfg as Record<string, unknown>).routing;
+  if (
+    !r ||
+    typeof r !== "object" ||
+    Array.isArray(r) ||
+    (r as { enabled?: boolean }).enabled !== true
+  ) {
+    return null;
+  }
+  const chainRaw = (r as { chain?: unknown }).chain;
+  const chain =
+    Array.isArray(chainRaw) && chainRaw.length > 0
+      ? chainRaw.map((id) => String(id).trim().toLowerCase()).filter(Boolean)
+      : [...DEFAULT_FETCH_ROUTING_CHAIN];
+  const continueOn = normalizeContinueOnList(
+    (r as { continueOn?: unknown }).continueOn,
+    DEFAULT_FETCH_ROUTING_CONTINUE,
+  );
+  return { chain, continueOn };
+}
+
+/** @internal */
+export function resolveWebFetchRoutingConfig(config?: OpenClawConfig): {
+  enabled: boolean;
+  chain: string[];
+  continueOn: WebToolResultState[];
+} {
+  const fetchCfg = resolveFetchConfig(config);
+  const raw = readFetchRoutingRaw(fetchCfg);
+  if (!raw) {
+    return { enabled: false, chain: [], continueOn: [] };
+  }
+  return { enabled: true, ...raw };
+}
+
+function mergeFetchRoutingMetadata(
+  payload: Record<string, unknown>,
+  meta: {
+    attempts: WebFetchRoutingAttempt[];
+    selectedProvider: string;
+    result_state: WebToolResultState;
+  },
+): Record<string, unknown> {
+  return {
+    ...payload,
+    routing: {
+      enabled: true,
+      selectedProvider: meta.selectedProvider,
+      result_state: meta.result_state,
+      attempts: meta.attempts,
+    },
+  };
+}
+
+function classifyNetworkErrorForRouting(err: unknown): WebToolResultState {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (msg.includes("blocked")) {
+    return "blocked";
+  }
+  return "http_error";
+}
 
 const WebFetchSchema = Type.Object({
   url: Type.String({ description: "HTTP or HTTPS URL to fetch." }),
@@ -246,6 +347,17 @@ type WebFetchRuntimeParams = {
   readabilityEnabled: boolean;
   lookupFn?: LookupFn;
   resolveProviderFallback: () => ReturnType<typeof resolveWebFetchDefinition>;
+  /** When `routed_local`, never call provider fallback inside the local HTTP path (router handles providers). */
+  providerFallbackBehavior?: "legacy" | "routed_local";
+  /** Prefix cache keys so routed fetches do not reuse legacy cached payloads. */
+  cacheKeyPrefix?: string;
+  /** Skip read/write cache (used for routed multi-step fetches). */
+  skipCache?: boolean;
+  fetchToolContext?: {
+    config?: OpenClawConfig;
+    sandboxed?: boolean;
+    runtimeWebFetch?: RuntimeWebFetchMetadata;
+  };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -342,6 +454,9 @@ async function maybeFetchProviderWebFetchPayload(
     tookMs: number;
   },
 ): Promise<Record<string, unknown> | null> {
+  if (params.providerFallbackBehavior === "routed_local") {
+    return null;
+  }
   const providerFallback = params.resolveProviderFallback();
   if (!providerFallback) {
     return null;
@@ -359,17 +474,21 @@ async function maybeFetchProviderWebFetchPayload(
     maxChars: params.maxChars,
     tookMs: params.tookMs,
   });
-  writeCache(FETCH_CACHE, params.cacheKey, payload, params.cacheTtlMs);
+  if (!params.skipCache) {
+    writeCache(FETCH_CACHE, params.cacheKey, payload, params.cacheTtlMs);
+  }
   return payload;
 }
 
 async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string, unknown>> {
   const cacheKey = normalizeCacheKey(
-    `fetch:${params.url}:${params.extractMode}:${params.maxChars}`,
+    `${params.cacheKeyPrefix ?? ""}fetch:${params.url}:${params.extractMode}:${params.maxChars}`,
   );
-  const cached = readCache(FETCH_CACHE, cacheKey);
-  if (cached) {
-    return { ...cached.value, cached: true };
+  if (!params.skipCache) {
+    const cached = readCache(FETCH_CACHE, cacheKey);
+    if (cached) {
+      return { ...cached.value, cached: true };
+    }
   }
 
   let parsedUrl: URL;
@@ -424,6 +543,12 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
     if (payload) {
       return payload;
     }
+    if (params.providerFallbackBehavior === "routed_local") {
+      throw new RoutableWebFetchError(
+        error instanceof Error ? error.message : String(error),
+        classifyNetworkErrorForRouting(error),
+      );
+    }
     throw error;
   }
 
@@ -437,6 +562,9 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
       });
       if (payload) {
         return payload;
+      }
+      if (params.providerFallbackBehavior === "routed_local") {
+        throw new RoutableWebFetchError(`Web fetch failed (${res.status})`, "http_error");
       }
       const rawDetailResult = await readResponseText(res, { maxBytes: DEFAULT_ERROR_MAX_BYTES });
       const rawDetail = rawDetailResult.text;
@@ -503,6 +631,12 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
           } else {
             const providerLabel =
               params.resolveProviderFallback()?.provider.label ?? "provider fallback";
+            if (params.providerFallbackBehavior === "routed_local") {
+              throw new RoutableWebFetchError(
+                `Web fetch extraction failed: Readability, ${providerLabel}, and basic HTML cleanup returned no content.`,
+                "no_results",
+              );
+            }
             throw new Error(
               `Web fetch extraction failed: Readability, ${providerLabel}, and basic HTML cleanup returned no content.`,
             );
@@ -517,6 +651,12 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
         });
         if (payload) {
           return payload;
+        }
+        if (params.providerFallbackBehavior === "routed_local") {
+          throw new RoutableWebFetchError(
+            "Web fetch extraction failed: Readability disabled and no fetch provider is available.",
+            "no_results",
+          );
         }
         throw new Error(
           "Web fetch extraction failed: Readability disabled and no fetch provider is available.",
@@ -557,13 +697,191 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
       text: wrapped.text,
       warning: wrappedWarning,
     };
-    writeCache(FETCH_CACHE, cacheKey, payload, params.cacheTtlMs);
+    if (!params.skipCache) {
+      writeCache(FETCH_CACHE, cacheKey, payload, params.cacheTtlMs);
+    }
     return payload;
   } finally {
     if (release) {
       await release();
     }
   }
+}
+
+async function runWebFetchRouted(
+  params: WebFetchRuntimeParams,
+  routing: { chain: string[]; continueOn: WebToolResultState[] },
+): Promise<Record<string, unknown>> {
+  const attempts: WebFetchRoutingAttempt[] = [];
+  let lastPayload: Record<string, unknown> = {
+    url: params.url,
+    text: "",
+    status: 0,
+    error: true,
+    extractMode: params.extractMode,
+  };
+  let lastState: WebToolResultState = "no_results";
+  let lastProvider = "";
+  const ctx = params.fetchToolContext;
+
+  for (const step of routing.chain) {
+    const stepId = String(step).trim().toLowerCase();
+    if (stepId === "local") {
+      const started = Date.now();
+      try {
+        const payload = await runWebFetch({
+          ...params,
+          providerFallbackBehavior: "routed_local",
+          skipCache: true,
+        });
+        const state = classifyWebFetchPayloadForRouting(payload);
+        lastPayload = payload;
+        lastState = state;
+        lastProvider = "local";
+        attempts.push({ provider: "local", result_state: state, tookMs: Date.now() - started });
+        if (!shouldContinueRouting(state, routing.continueOn)) {
+          return mergeFetchRoutingMetadata(payload, {
+            attempts,
+            selectedProvider: "local",
+            result_state: state,
+          });
+        }
+      } catch (err) {
+        if (err instanceof SsrFBlockedError) {
+          throw err;
+        }
+        if (err instanceof RoutableWebFetchError) {
+          lastState = err.resultState;
+          lastProvider = "local";
+          lastPayload = {
+            url: params.url,
+            text: "",
+            extractMode: params.extractMode,
+            status: err.resultState === "http_error" ? 0 : undefined,
+            error: true,
+            errorMessage: err.message,
+          };
+          attempts.push({
+            provider: "local",
+            result_state: err.resultState,
+            tookMs: Date.now() - started,
+            error: err.message,
+          });
+          if (!shouldContinueRouting(err.resultState, routing.continueOn)) {
+            return mergeFetchRoutingMetadata(lastPayload, {
+              attempts,
+              selectedProvider: "local",
+              result_state: err.resultState,
+            });
+          }
+          continue;
+        }
+        throw err;
+      }
+      continue;
+    }
+
+    if (!ctx?.config) {
+      attempts.push({
+        provider: stepId,
+        result_state: "parse_error",
+        skipped: true,
+        reason: "missing_config",
+      });
+      continue;
+    }
+
+    const started = Date.now();
+    const resolved = resolveWebFetchDefinition({
+      config: ctx.config,
+      sandboxed: ctx.sandboxed,
+      runtimeWebFetch: ctx.runtimeWebFetch,
+      providerId: stepId,
+      preferRuntimeProviders: true,
+    });
+    if (!resolved) {
+      attempts.push({
+        provider: stepId,
+        result_state: "parse_error",
+        skipped: true,
+        reason: "provider_unavailable",
+      });
+      continue;
+    }
+
+    try {
+      const rawPayload = await resolved.definition.execute({
+        url: params.url,
+        extractMode: params.extractMode,
+        maxChars: params.maxChars,
+      });
+      const payload = normalizeProviderWebFetchPayload({
+        providerId: resolved.provider.id,
+        payload: rawPayload,
+        requestedUrl: params.url,
+        extractMode: params.extractMode,
+        maxChars: params.maxChars,
+        tookMs: Date.now() - started,
+      });
+      const state = classifyWebFetchPayloadForRouting(payload);
+      lastPayload = payload;
+      lastState = state;
+      lastProvider = resolved.provider.id;
+      attempts.push({
+        provider: resolved.provider.id,
+        result_state: state,
+        tookMs: Date.now() - started,
+      });
+      if (!shouldContinueRouting(state, routing.continueOn)) {
+        return mergeFetchRoutingMetadata(payload, {
+          attempts,
+          selectedProvider: resolved.provider.id,
+          result_state: state,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const lower = msg.toLowerCase();
+      const st: WebToolResultState = lower.includes("blocked")
+        ? "blocked"
+        : lower.includes("parse")
+          ? "parse_error"
+          : "http_error";
+      lastState = st;
+      lastProvider = stepId;
+      lastPayload = {
+        url: params.url,
+        text: "",
+        extractMode: params.extractMode,
+        status: 0,
+        error: true,
+        errorMessage: msg,
+      };
+      attempts.push({
+        provider: stepId,
+        result_state: st,
+        tookMs: Date.now() - started,
+        error: msg,
+      });
+      if (!shouldContinueRouting(st, routing.continueOn)) {
+        return mergeFetchRoutingMetadata(lastPayload, {
+          attempts,
+          selectedProvider: stepId,
+          result_state: st,
+        });
+      }
+    }
+  }
+
+  if (!lastProvider) {
+    throw new Error("web_fetch routing: no step in the chain could run.");
+  }
+
+  return mergeFetchRoutingMetadata(lastPayload, {
+    attempts,
+    selectedProvider: lastProvider,
+    result_state: lastState,
+  });
 }
 
 export function createWebFetchTool(options?: {
@@ -607,7 +925,8 @@ export function createWebFetchTool(options?: {
       const extractMode = readStringParam(params, "extractMode") === "text" ? "text" : "markdown";
       const maxChars = readNumberParam(params, "maxChars", { integer: true });
       const maxCharsCap = resolveFetchMaxCharsCap(fetch);
-      const result = await runWebFetch({
+      const routingRaw = readFetchRoutingRaw(fetch);
+      const baseParams: WebFetchRuntimeParams = {
         url,
         extractMode,
         maxChars: resolveMaxChars(
@@ -623,7 +942,15 @@ export function createWebFetchTool(options?: {
         readabilityEnabled,
         lookupFn: options?.lookupFn,
         resolveProviderFallback,
-      });
+        fetchToolContext: {
+          config: options?.config,
+          sandboxed: options?.sandboxed,
+          runtimeWebFetch: options?.runtimeWebFetch,
+        },
+      };
+      const result = routingRaw
+        ? await runWebFetchRouted({ ...baseParams, cacheKeyPrefix: "routed:" }, routingRaw)
+        : await runWebFetch(baseParams);
       return jsonResult(result);
     },
   };

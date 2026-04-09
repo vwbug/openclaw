@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@mariozechner/pi-coding-agent";
@@ -11,6 +12,7 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { resolveSessionFilePath } from "../../config/sessions.js";
+import { registerAgentRunContext } from "../../infra/agent-events.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { type SavedMedia, saveMediaBuffer } from "../../media/store.js";
@@ -101,6 +103,21 @@ type ChatAbortRequester = {
   deviceId?: string;
   isAdmin: boolean;
 };
+
+function deriveContractorTraceId(message: string): string | undefined {
+  const explicit = message.match(/\bcontractor(?:_id| id)?\s*[:=]\s*([a-z0-9._:-]+)/i);
+  if (explicit?.[1]) {
+    return explicit[1].trim().toLowerCase();
+  }
+  const normalized = message.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  if (!/\b(contractor|address|website|email|cslb|license)\b/i.test(message)) {
+    return undefined;
+  }
+  return `ctr_${crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 12)}`;
+}
 
 const DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS = 12_000;
 const CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES = 128 * 1024;
@@ -1703,6 +1720,7 @@ export const chatHandlers: GatewayRequestHandlers = {
       });
 
       let agentRunStarted = false;
+      const contractorTraceId = deriveContractorTraceId(parsedMessage);
       void dispatchInboundMessage({
         ctx,
         cfg,
@@ -1714,6 +1732,10 @@ export const chatHandlers: GatewayRequestHandlers = {
           imageOrder: parsedImageOrder.length > 0 ? parsedImageOrder : undefined,
           onAgentRunStart: (runId) => {
             agentRunStarted = true;
+            registerAgentRunContext(runId, {
+              sessionKey,
+              ...(contractorTraceId ? { contractorId: contractorTraceId } : {}),
+            });
             void emitUserTranscriptUpdate();
             const connId = typeof client?.connId === "string" ? client.connId : undefined;
             const wantsToolEvents = hasGatewayClientCap(

@@ -464,6 +464,18 @@ export type MemorySearchConfig = {
   };
 };
 
+/** Result states that can trigger trying the next step in a web tool routing chain. */
+export type WebToolRoutingContinueOn = "no_results" | "http_error" | "blocked" | "parse_error";
+
+export type WebToolRoutingConfig = {
+  /** When true, use `chain` / `continueOn` instead of a single provider path. */
+  enabled?: boolean;
+  /** Ordered provider ids (search) or fetch steps (`local`, `firecrawl`, `browser`, …). */
+  chain?: string[];
+  /** Try the next provider when the previous attempt ends in one of these states. */
+  continueOn?: WebToolRoutingContinueOn[];
+};
+
 export type ToolsConfig = {
   /** Base tool profile applied before allow/deny lists. */
   profile?: ToolProfileId;
@@ -505,6 +517,8 @@ export type ToolsConfig = {
           timezone?: string;
         };
       };
+      /** Optional multi-provider routing for `web_search`. */
+      routing?: WebToolRoutingConfig;
     } & Record<string, unknown>;
     /** X (formerly Twitter) search tool configuration using xAI Grok. */
     x_search?: {
@@ -542,6 +556,8 @@ export type ToolsConfig = {
       userAgent?: string;
       /** Use Readability to extract main content (default: true). */
       readability?: boolean;
+      /** Optional fetch escalation chain (local HTTP vs provider tools). */
+      routing?: WebToolRoutingConfig;
     };
   };
   media?: MediaToolsConfig;

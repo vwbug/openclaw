@@ -704,6 +704,12 @@ export const FIELD_HELP: Record<string, string> = {
     "Approximate city sent to native Codex web search.",
   "tools.web.search.openaiCodex.userLocation.timezone":
     "Approximate timezone sent to native Codex web search.",
+  "tools.web.search.routing.enabled":
+    "When true, try multiple search providers in order and fall back using normalized result states.",
+  "tools.web.search.routing.chain":
+    'Ordered provider ids to try (e.g. ["brave","exa","searxng"]). Unavailable providers are skipped.',
+  "tools.web.search.routing.continueOn":
+    'After an attempt ends in one of these states, try the next provider: "no_results", "http_error", "blocked", "parse_error".',
   "tools.web.search.brave.mode":
     'Brave Search mode: "web" (URL results) or "llm-context" (pre-extracted page content for LLM grounding).',
   "tools.web.fetch.enabled": "Enable the web_fetch tool (lightweight HTTP fetch).",
@@ -716,6 +722,12 @@ export const FIELD_HELP: Record<string, string> = {
   "tools.web.fetch.cacheTtlMinutes": "Cache TTL in minutes for web_fetch results.",
   "tools.web.fetch.maxRedirects": "Maximum redirects allowed for web_fetch (default: 3).",
   "tools.web.fetch.userAgent": "Override User-Agent header for web_fetch requests.",
+  "tools.web.fetch.routing.enabled":
+    "When true, escalate across local HTTP fetch and configured fetch providers using normalized outcomes.",
+  "tools.web.fetch.routing.chain":
+    'Ordered steps: "local" (direct HTTP), then provider ids such as "firecrawl" or "browser".',
+  "tools.web.fetch.routing.continueOn":
+    "Continue to the next step when the previous attempt ends in one of these normalized states.",
   "tools.web.fetch.readability":
     "Use Readability to extract main content from HTML (fallbacks to basic HTML cleanup).",
   models:

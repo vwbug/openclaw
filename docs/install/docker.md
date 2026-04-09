@@ -99,6 +99,10 @@ Docker is **optional**. Use it only if you want a containerized gateway or to va
 If you prefer to run each step yourself instead of using the setup script:
 
 ```bash
+# Default Dockerfile flags favor fast rebuilds (see env table above). For a full
+# Control UI + QA lab + apt-upgrade parity build, add:
+#   --build-arg OPENCLAW_DOCKER_APT_UPGRADE=1 \
+#   --build-arg OPENCLAW_BUILD_UI=1 --build-arg OPENCLAW_BUILD_QA=1
 docker build -t openclaw:local -f Dockerfile .
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js onboard --mode local --no-install-daemon
@@ -124,15 +128,19 @@ and setup-time config writes through `openclaw-gateway` with
 
 The setup script accepts these optional environment variables:
 
-| Variable                       | Purpose                                                          |
-| ------------------------------ | ---------------------------------------------------------------- |
-| `OPENCLAW_IMAGE`               | Use a remote image instead of building locally                   |
-| `OPENCLAW_DOCKER_APT_PACKAGES` | Install extra apt packages during build (space-separated)        |
-| `OPENCLAW_EXTENSIONS`          | Pre-install extension deps at build time (space-separated names) |
-| `OPENCLAW_EXTRA_MOUNTS`        | Extra host bind mounts (comma-separated `source:target[:opts]`)  |
-| `OPENCLAW_HOME_VOLUME`         | Persist `/home/node` in a named Docker volume                    |
-| `OPENCLAW_SANDBOX`             | Opt in to sandbox bootstrap (`1`, `true`, `yes`, `on`)           |
-| `OPENCLAW_DOCKER_SOCKET`       | Override Docker socket path                                      |
+| Variable                       | Purpose                                                                                                                                            |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCLAW_IMAGE`               | Use a remote image instead of building locally                                                                                                     |
+| `OPENCLAW_DOCKER_APT_UPGRADE`  | Run `apt-get upgrade` during the image build (`1`) or skip (`0`, default for local)                                                                |
+| `OPENCLAW_BUILD_UI`            | Run the full Control UI production build (`1`, default); set `0` only for non-interactive smoke builds                                             |
+| `OPENCLAW_BUILD_QA`            | Run the QA lab Vite build (`1`) or skip (`0`, default)                                                                                             |
+| `OPENCLAW_DOCKER_APT_PACKAGES` | Install extra apt packages during build (space-separated)                                                                                          |
+| `OPENCLAW_EXTENSIONS`          | Pre-install extension deps at build time (space-separated names)                                                                                   |
+| `OPENCLAW_INSTALL_BROWSER`     | Bake Chromium + Playwright browsers into the image (`1`, default in `setup.sh` for local use); clear it only if you do not need browser automation |
+| `OPENCLAW_EXTRA_MOUNTS`        | Extra host bind mounts (comma-separated `source:target[:opts]`)                                                                                    |
+| `OPENCLAW_HOME_VOLUME`         | Persist `/home/node` in a named Docker volume                                                                                                      |
+| `OPENCLAW_SANDBOX`             | Opt in to sandbox bootstrap (`1`, `true`, `yes`, `on`)                                                                                             |
+| `OPENCLAW_DOCKER_SOCKET`       | Override Docker socket path                                                                                                                        |
 
 ### Health checks
 
@@ -249,26 +257,33 @@ See [ClawDock](/install/clawdock) for the full helper guide.
   </Accordion>
 
   <Accordion title="Faster rebuilds">
-    Order your Dockerfile so dependency layers are cached. This avoids re-running
-    `pnpm install` unless lockfiles change:
+    The default local setup keeps the container **usable in a browser** while still
+    trimming a couple of expensive build steps: `./scripts/docker/setup.sh` skips
+    `apt-get upgrade` and skips the QA lab bundle unless you opt in, but it still
+    builds the real Control UI and bakes browser support so the normal Docker
+    workflow keeps working.
 
-    ```dockerfile
-    FROM node:24-bookworm
-    RUN curl -fsSL https://bun.sh/install | bash
-    ENV PATH="/root/.bun/bin:${PATH}"
-    RUN corepack enable
-    WORKDIR /app
-    COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-    COPY ui/package.json ./ui/package.json
-    COPY scripts ./scripts
-    RUN pnpm install --frozen-lockfile
-    COPY . .
-    RUN pnpm build
-    RUN pnpm ui:install
-    RUN pnpm ui:build
-    ENV NODE_ENV=production
-    CMD ["node","dist/index.js"]
+    For a **full-parity** image closer to published releases (distro upgrades,
+    QA lab bundle, prod `node_modules` via `pnpm install --prod`):
+
+    ```bash
+    export OPENCLAW_DOCKER_APT_UPGRADE=1
+    export OPENCLAW_BUILD_QA=1
+    ./scripts/docker/setup.sh
     ```
+
+    For a **lean smoke image** where you explicitly do not need the browser UI or
+    browser automation, opt out of those pieces manually:
+
+    ```bash
+    export OPENCLAW_BUILD_UI=0
+    export OPENCLAW_INSTALL_BROWSER=
+    ./scripts/docker/setup.sh
+    ```
+
+    Dependency layers stay cached when lockfiles are unchanged; changing only app
+    source still rebuilds compile steps but avoids repeating the heaviest optional
+    work when the optional flags above stay disabled.
 
   </Accordion>
 

@@ -11,6 +11,12 @@ import { sortWebSearchProvidersForAutoDetect } from "../plugins/web-search-provi
 import { getActiveRuntimeWebToolsMetadata } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import {
+  classifyWebSearchProviderResult,
+  normalizeContinueOnList,
+  shouldContinueRouting,
+  type WebToolResultState,
+} from "../web-tools/result-state.js";
 
 type WebSearchConfig = NonNullable<OpenClawConfig["tools"]>["web"] extends infer Web
   ? Web extends { search?: infer Search }
@@ -24,6 +30,11 @@ export type ResolveWebSearchDefinitionParams = {
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   providerId?: string;
   preferRuntimeProviders?: boolean;
+  /**
+   * When false with an explicit `providerId`, do not fall back to auto-detected providers
+   * (used for routing chain resolution).
+   */
+  allowProviderFallback?: boolean;
 };
 
 export type RunWebSearchParams = ResolveWebSearchDefinitionParams & {
@@ -173,6 +184,222 @@ export function resolveWebSearchProviderId(params: {
   return providers[0]?.id ?? "";
 }
 
+const DEFAULT_SEARCH_ROUTING_CHAIN = ["brave", "exa", "searxng"] as const;
+const DEFAULT_SEARCH_CONTINUE_ON: WebToolResultState[] = ["no_results", "http_error"];
+
+function readSearchRoutingRaw(search: WebSearchConfig | undefined): {
+  chain: string[];
+  continueOn: WebToolResultState[];
+} | null {
+  if (!search || typeof search !== "object") {
+    return null;
+  }
+  const r = (search as Record<string, unknown>).routing;
+  if (!r || typeof r !== "object" || Array.isArray(r)) {
+    return null;
+  }
+  const routing = r as Record<string, unknown>;
+  if (routing.enabled !== true) {
+    return null;
+  }
+  const chainRaw = routing.chain;
+  const chain =
+    Array.isArray(chainRaw) && chainRaw.length > 0
+      ? chainRaw.map((id) => String(id).trim().toLowerCase()).filter(Boolean)
+      : [...DEFAULT_SEARCH_ROUTING_CHAIN];
+  const continueOn = normalizeContinueOnList(routing.continueOn, DEFAULT_SEARCH_CONTINUE_ON);
+  return { chain, continueOn };
+}
+
+/** @internal */
+export function resolveWebSearchRoutingConfig(config?: OpenClawConfig): {
+  enabled: boolean;
+  chain: string[];
+  continueOn: WebToolResultState[];
+} {
+  const search = resolveSearchConfig(config);
+  const raw = readSearchRoutingRaw(search);
+  if (!raw) {
+    return { enabled: false, chain: [], continueOn: [] };
+  }
+  return { enabled: true, ...raw };
+}
+
+export type WebSearchRoutingAttempt = {
+  provider: string;
+  result_state: WebToolResultState;
+  tookMs?: number;
+  skipped?: boolean;
+  reason?: string;
+  error?: string;
+};
+
+function mergeSearchRoutingMetadata(
+  result: Record<string, unknown>,
+  meta: {
+    attempts: WebSearchRoutingAttempt[];
+    selectedProvider: string;
+    result_state: WebToolResultState;
+  },
+): Record<string, unknown> {
+  return {
+    ...result,
+    provider: meta.selectedProvider,
+    routing: {
+      enabled: true,
+      selectedProvider: meta.selectedProvider,
+      result_state: meta.result_state,
+      attempts: meta.attempts,
+    },
+  };
+}
+
+async function runRoutedWebSearch(
+  params: RunWebSearchParams,
+  routing: { chain: string[]; continueOn: WebToolResultState[] },
+): Promise<{ provider: string; result: Record<string, unknown> }> {
+  const search = resolveSearchConfig(params.config);
+  const runtimeWebSearch = params.runtimeWebSearch ?? getActiveRuntimeWebToolsMetadata()?.search;
+  const providers = sortWebSearchProvidersForAutoDetect(
+    resolveRuntimeWebSearchProviders({
+      config: params.config,
+      bundledAllowlistCompat: true,
+    }),
+  ).filter(Boolean);
+  if (providers.length === 0) {
+    throw new Error("web_search is disabled or no provider is available.");
+  }
+
+  const attempts: WebSearchRoutingAttempt[] = [];
+  let lastResult: Record<string, unknown> = { count: 0, results: [] };
+  let lastState: WebToolResultState = "no_results";
+  let lastProvider = "";
+
+  for (const providerId of routing.chain) {
+    const provider = providers.find((p) => p.id === providerId);
+    if (!provider) {
+      attempts.push({
+        provider: providerId,
+        result_state: "parse_error",
+        skipped: true,
+        reason: "provider_not_registered",
+      });
+      continue;
+    }
+    if (!hasEntryCredential(provider, params.config, search)) {
+      attempts.push({
+        provider: providerId,
+        result_state: "http_error",
+        skipped: true,
+        reason: "missing_credential",
+      });
+      continue;
+    }
+    const definition = provider.createTool({
+      config: params.config,
+      searchConfig: search as Record<string, unknown> | undefined,
+      runtimeMetadata: runtimeWebSearch,
+    });
+    if (!definition) {
+      attempts.push({
+        provider: providerId,
+        result_state: "parse_error",
+        skipped: true,
+        reason: "tool_unavailable",
+      });
+      continue;
+    }
+
+    const started = Date.now();
+    try {
+      const result = await definition.execute(params.args);
+      const state = classifyWebSearchProviderResult({
+        result,
+        threw: false,
+        errorMessage: typeof result.error === "string" ? result.error : undefined,
+      });
+      lastResult = result;
+      lastState = state;
+      lastProvider = providerId;
+      attempts.push({ provider: providerId, result_state: state, tookMs: Date.now() - started });
+      if (!shouldContinueRouting(state, routing.continueOn)) {
+        return {
+          provider: providerId,
+          result: mergeSearchRoutingMetadata(result, {
+            attempts,
+            selectedProvider: providerId,
+            result_state: state,
+          }),
+        };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const state = classifyWebSearchProviderResult({
+        threw: true,
+        errorMessage: msg,
+      });
+      lastResult = { error: msg, count: 0, results: [] };
+      lastState = state;
+      lastProvider = providerId;
+      attempts.push({
+        provider: providerId,
+        result_state: state,
+        tookMs: Date.now() - started,
+        error: msg,
+      });
+      if (!shouldContinueRouting(state, routing.continueOn)) {
+        return {
+          provider: providerId,
+          result: mergeSearchRoutingMetadata(lastResult, {
+            attempts,
+            selectedProvider: providerId,
+            result_state: state,
+          }),
+        };
+      }
+    }
+  }
+
+  if (!lastProvider) {
+    throw new Error("web_search routing: no provider in the chain could run.");
+  }
+
+  return {
+    provider: lastProvider,
+    result: mergeSearchRoutingMetadata(lastResult, {
+      attempts,
+      selectedProvider: lastProvider,
+      result_state: lastState,
+    }),
+  };
+}
+
+/**
+ * Schema/description source for the agent tool: first runnable provider in the routing chain,
+ * or the standard auto-resolved definition.
+ */
+export function resolveWebSearchDefinitionForToolUi(
+  options?: ResolveWebSearchDefinitionParams,
+): { provider: PluginWebSearchProviderEntry; definition: WebSearchProviderToolDefinition } | null {
+  const search = resolveSearchConfig(options?.config);
+  const routingRaw = readSearchRoutingRaw(search);
+  if (!routingRaw) {
+    return resolveWebSearchDefinition(options);
+  }
+  for (const id of routingRaw.chain) {
+    const resolved = resolveWebSearchDefinition({
+      ...options,
+      providerId: id,
+      preferRuntimeProviders: false,
+      allowProviderFallback: false,
+    });
+    if (resolved) {
+      return resolved;
+    }
+  }
+  return resolveWebSearchDefinition(options);
+}
+
 export function resolveWebSearchDefinition(
   options?: ResolveWebSearchDefinitionParams,
 ): { provider: PluginWebSearchProviderEntry; definition: WebSearchProviderToolDefinition } | null {
@@ -203,13 +430,16 @@ export function resolveWebSearchDefinition(
     runtimeWebSearch?.selectedProvider ??
     runtimeWebSearch?.providerConfigured ??
     resolveWebSearchProviderId({ config: options?.config, search, providers });
-  const provider =
-    providers.find((entry) => entry.id === providerId) ??
-    providers.find(
-      (entry) =>
-        entry.id === resolveWebSearchProviderId({ config: options?.config, search, providers }),
-    ) ??
-    providers[0];
+  const allowFallback = options?.allowProviderFallback !== false;
+  const explicit = providers.find((entry) => entry.id === providerId);
+  const provider = explicit
+    ? explicit
+    : allowFallback
+      ? (providers.find(
+          (entry) =>
+            entry.id === resolveWebSearchProviderId({ config: options?.config, search, providers }),
+        ) ?? providers[0])
+      : null;
   if (!provider) {
     return null;
   }
@@ -229,6 +459,10 @@ export function resolveWebSearchDefinition(
 export async function runWebSearch(
   params: RunWebSearchParams,
 ): Promise<{ provider: string; result: Record<string, unknown> }> {
+  const routingRaw = readSearchRoutingRaw(resolveSearchConfig(params.config));
+  if (routingRaw) {
+    return runRoutedWebSearch(params, routingRaw);
+  }
   const resolved = resolveWebSearchDefinition({ ...params, preferRuntimeProviders: true });
   if (!resolved) {
     throw new Error("web_search is disabled or no provider is available.");
@@ -243,4 +477,5 @@ export const __testing = {
   resolveSearchConfig,
   resolveSearchProvider: resolveWebSearchProviderId,
   resolveWebSearchProviderId,
+  resolveWebSearchRoutingConfig,
 };

@@ -41,7 +41,7 @@ describe("Dockerfile", () => {
   it("prunes runtime dependencies after the build stage", async () => {
     const dockerfile = await readFile(dockerfilePath, "utf8");
     expect(dockerfile).toContain("FROM build AS runtime-assets");
-    expect(dockerfile).toContain("CI=true pnpm prune --prod");
+    expect(dockerfile).toContain("CI=true pnpm install --prod --frozen-lockfile --prefer-offline");
     expect(dockerfile).not.toContain(
       `npm install --prefix "${BUNDLED_PLUGIN_ROOT_DIR}/$ext" --omit=dev --silent`,
     );
@@ -79,5 +79,14 @@ describe("Dockerfile", () => {
     expect(dockerfile).toContain(
       'corepack prepare "$(node -p "require(\'./package.json\').packageManager")" --activate',
     );
+  });
+
+  it("keeps Control UI enabled by default for local images", async () => {
+    const dockerfile = await readFile(dockerfilePath, "utf8");
+    expect(dockerfile).toContain("ARG OPENCLAW_BUILD_UI=1");
+    expect(dockerfile).toContain(
+      'RUN if [ "${OPENCLAW_BUILD_UI:-1}" != "0" ]; then pnpm ui:build; fi',
+    );
+    expect(dockerfile).not.toContain("Control UI build was skipped");
   });
 });

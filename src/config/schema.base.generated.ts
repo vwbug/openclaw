@@ -6891,6 +6891,37 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
                       },
                     ],
                   },
+                  routing: {
+                    type: "object",
+                    properties: {
+                      enabled: {
+                        type: "boolean",
+                        title: "Web Search Routing",
+                        description:
+                          "When true, try multiple search providers in order and fall back using normalized result states.",
+                      },
+                      chain: {
+                        type: "array",
+                        items: {
+                          type: "string",
+                        },
+                        title: "Web Search Provider Chain",
+                        description:
+                          'Ordered provider ids to try (e.g. ["brave","exa","searxng"]). Unavailable providers are skipped.',
+                      },
+                      continueOn: {
+                        type: "array",
+                        items: {
+                          type: "string",
+                          enum: ["no_results", "http_error", "blocked", "parse_error"],
+                        },
+                        title: "Web Search Continue On Result States",
+                        description:
+                          'After an attempt ends in one of these states, try the next provider: "no_results", "http_error", "blocked", "parse_error".',
+                      },
+                    },
+                    additionalProperties: false,
+                  },
                   openaiCodex: {
                     type: "object",
                     properties: {
@@ -7009,6 +7040,37 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
                     title: "Web Fetch Readability Extraction",
                     description:
                       "Use Readability to extract main content from HTML (fallbacks to basic HTML cleanup).",
+                  },
+                  routing: {
+                    type: "object",
+                    properties: {
+                      enabled: {
+                        type: "boolean",
+                        title: "Web Fetch Routing",
+                        description:
+                          "When true, escalate across local HTTP fetch and configured fetch providers using normalized outcomes.",
+                      },
+                      chain: {
+                        type: "array",
+                        items: {
+                          type: "string",
+                        },
+                        title: "Web Fetch Step Chain",
+                        description:
+                          'Ordered steps: "local" (direct HTTP), then provider ids such as "firecrawl" or "browser".',
+                      },
+                      continueOn: {
+                        type: "array",
+                        items: {
+                          type: "string",
+                          enum: ["no_results", "http_error", "blocked", "parse_error"],
+                        },
+                        title: "Web Fetch Continue On Result States",
+                        description:
+                          "Continue to the next step when the previous attempt ends in one of these normalized states.",
+                      },
+                    },
+                    additionalProperties: false,
                   },
                   firecrawl: {
                     type: "object",
@@ -23487,6 +23549,21 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
       help: 'Brave Search mode: "web" (URL results) or "llm-context" (pre-extracted page content for LLM grounding).',
       tags: ["tools"],
     },
+    "tools.web.search.routing.enabled": {
+      label: "Web Search Routing",
+      help: "When true, try multiple search providers in order and fall back using normalized result states.",
+      tags: ["tools"],
+    },
+    "tools.web.search.routing.chain": {
+      label: "Web Search Provider Chain",
+      help: 'Ordered provider ids to try (e.g. ["brave","exa","searxng"]). Unavailable providers are skipped.',
+      tags: ["tools"],
+    },
+    "tools.web.search.routing.continueOn": {
+      label: "Web Search Continue On Result States",
+      help: 'After an attempt ends in one of these states, try the next provider: "no_results", "http_error", "blocked", "parse_error".',
+      tags: ["tools"],
+    },
     "tools.web.fetch.enabled": {
       label: "Enable Web Fetch Tool",
       help: "Enable the web_fetch tool (lightweight HTTP fetch).",
@@ -23535,6 +23612,21 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
     "tools.web.fetch.readability": {
       label: "Web Fetch Readability Extraction",
       help: "Use Readability to extract main content from HTML (fallbacks to basic HTML cleanup).",
+      tags: ["tools"],
+    },
+    "tools.web.fetch.routing.enabled": {
+      label: "Web Fetch Routing",
+      help: "When true, escalate across local HTTP fetch and configured fetch providers using normalized outcomes.",
+      tags: ["tools"],
+    },
+    "tools.web.fetch.routing.chain": {
+      label: "Web Fetch Step Chain",
+      help: 'Ordered steps: "local" (direct HTTP), then provider ids such as "firecrawl" or "browser".',
+      tags: ["tools"],
+    },
+    "tools.web.fetch.routing.continueOn": {
+      label: "Web Fetch Continue On Result States",
+      help: "Continue to the next step when the previous attempt ends in one of these normalized states.",
       tags: ["tools"],
     },
     "gateway.controlUi.basePath": {

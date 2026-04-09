@@ -159,6 +159,10 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha,scope=docker-release-amd64
           cache-to: type=gha,mode=max,scope=docker-release-amd64
+          build-args: |
+            OPENCLAW_DOCKER_APT_UPGRADE=1
+            OPENCLAW_BUILD_UI=1
+            OPENCLAW_BUILD_QA=1
           tags: ${{ steps.tags.outputs.value }}
           labels: ${{ steps.labels.outputs.value }}
           provenance: false
@@ -175,6 +179,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=docker-release-amd64
           build-args: |
             OPENCLAW_VARIANT=slim
+            OPENCLAW_DOCKER_APT_UPGRADE=1
+            OPENCLAW_BUILD_UI=1
+            OPENCLAW_BUILD_QA=1
           tags: ${{ steps.tags.outputs.slim }}
           labels: ${{ steps.labels.outputs.value }}
           provenance: false
@@ -276,6 +283,10 @@ jobs:
           platforms: linux/arm64
           cache-from: type=gha,scope=docker-release-arm64
           cache-to: type=gha,mode=max,scope=docker-release-arm64
+          build-args: |
+            OPENCLAW_DOCKER_APT_UPGRADE=1
+            OPENCLAW_BUILD_UI=1
+            OPENCLAW_BUILD_QA=1
           tags: ${{ steps.tags.outputs.value }}
           labels: ${{ steps.labels.outputs.value }}
           provenance: false
@@ -292,6 +303,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=docker-release-arm64
           build-args: |
             OPENCLAW_VARIANT=slim
+            OPENCLAW_DOCKER_APT_UPGRADE=1
+            OPENCLAW_BUILD_UI=1
+            OPENCLAW_BUILD_QA=1
           tags: ${{ steps.tags.outputs.slim }}
           labels: ${{ steps.labels.outputs.value }}
           provenance: false

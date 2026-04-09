@@ -291,6 +291,22 @@ const CodexUserLocationSchema = z
   })
   .optional();
 
+const WebToolRoutingContinueOnSchema = z.enum([
+  "no_results",
+  "http_error",
+  "blocked",
+  "parse_error",
+]);
+
+const WebToolRoutingSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    chain: z.array(z.string()).optional(),
+    continueOn: z.array(WebToolRoutingContinueOnSchema).optional(),
+  })
+  .strict()
+  .optional();
+
 export const ToolsWebSearchSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -299,6 +315,7 @@ export const ToolsWebSearchSchema = z
     timeoutSeconds: z.number().int().positive().optional(),
     cacheTtlMinutes: z.number().nonnegative().optional(),
     apiKey: SecretInputSchema.optional().register(sensitive),
+    routing: WebToolRoutingSchema,
     openaiCodex: z
       .object({
         enabled: z.boolean().optional(),
@@ -325,6 +342,7 @@ export const ToolsWebFetchSchema = z
     maxRedirects: z.number().int().nonnegative().optional(),
     userAgent: z.string().optional(),
     readability: z.boolean().optional(),
+    routing: WebToolRoutingSchema,
     // Keep the legacy Firecrawl fetch shape loadable so existing installs can
     // start and then migrate cleanly through doctor.
     firecrawl: z

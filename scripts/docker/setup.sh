@@ -105,6 +105,14 @@ read_env_gateway_token() {
   fi
 }
 
+read_current_config_value() {
+  local path="$1"
+  local value=""
+  value="$(run_prestart_cli config get "$path" 2>/dev/null || true)"
+  value="${value//$'\r'/}"
+  printf '%s' "$value"
+}
+
 sync_gateway_config() {
   local allowed_origin_json=""
   local current_allowed_origins=""
@@ -135,6 +143,75 @@ sync_gateway_config() {
       echo "Set gateway.controlUi.allowedOrigins to $allowed_origin_json for non-loopback bind."
     fi
   fi
+}
+
+sync_web_routing_config() {
+  local search_routing_enabled=""
+  local search_routing_chain=""
+  local search_routing_continue_on=""
+  local fetch_routing_enabled=""
+  local fetch_routing_chain=""
+  local fetch_routing_continue_on=""
+  local batch_json="["
+  local appended=""
+
+  search_routing_enabled="$(read_current_config_value tools.web.search.routing.enabled)"
+  search_routing_chain="$(read_current_config_value tools.web.search.routing.chain)"
+  search_routing_continue_on="$(read_current_config_value tools.web.search.routing.continueOn)"
+  fetch_routing_enabled="$(read_current_config_value tools.web.fetch.routing.enabled)"
+  fetch_routing_chain="$(read_current_config_value tools.web.fetch.routing.chain)"
+  fetch_routing_continue_on="$(read_current_config_value tools.web.fetch.routing.continueOn)"
+
+  if [[ -z "$search_routing_enabled" || "$search_routing_enabled" == "null" ]]; then
+    batch_json+='{"path":"tools.web.search.routing.enabled","value":true}'
+    appended="1"
+  fi
+  if [[ -z "$search_routing_chain" || "$search_routing_chain" == "null" || "$search_routing_chain" == "[]" ]]; then
+    if [[ -n "$appended" ]]; then
+      batch_json+=","
+    fi
+    batch_json+='{"path":"tools.web.search.routing.chain","value":["brave","exa","searxng"]}'
+    appended="1"
+  fi
+  if [[ -z "$search_routing_continue_on" || "$search_routing_continue_on" == "null" || "$search_routing_continue_on" == "[]" ]]; then
+    if [[ -n "$appended" ]]; then
+      batch_json+=","
+    fi
+    batch_json+='{"path":"tools.web.search.routing.continueOn","value":["no_results","http_error"]}'
+    appended="1"
+  fi
+
+  if [[ -z "$fetch_routing_enabled" || "$fetch_routing_enabled" == "null" ]]; then
+    if [[ -n "$appended" ]]; then
+      batch_json+=","
+    fi
+    batch_json+='{"path":"tools.web.fetch.routing.enabled","value":true}'
+    appended="1"
+  fi
+  if [[ -z "$fetch_routing_chain" || "$fetch_routing_chain" == "null" || "$fetch_routing_chain" == "[]" ]]; then
+    if [[ -n "$appended" ]]; then
+      batch_json+=","
+    fi
+    batch_json+='{"path":"tools.web.fetch.routing.chain","value":["local","firecrawl","browser"]}'
+    appended="1"
+  fi
+  if [[ -z "$fetch_routing_continue_on" || "$fetch_routing_continue_on" == "null" || "$fetch_routing_continue_on" == "[]" ]]; then
+    if [[ -n "$appended" ]]; then
+      batch_json+=","
+    fi
+    batch_json+='{"path":"tools.web.fetch.routing.continueOn","value":["no_results","http_error","blocked"]}'
+    appended="1"
+  fi
+
+  batch_json+="]"
+
+  if [[ -z "$appended" ]]; then
+    echo "Web routing defaults already configured; leaving tools.web.*.routing unchanged."
+    return 0
+  fi
+
+  run_prestart_cli config set --batch-json "$batch_json" >/dev/null
+  echo "Seeded Docker web routing defaults for search and fetch fallback chains."
 }
 
 run_prestart_gateway() {
@@ -273,11 +350,14 @@ mkdir -p "$OPENCLAW_CONFIG_DIR/agents/main/sessions"
 export OPENCLAW_CONFIG_DIR
 export OPENCLAW_WORKSPACE_DIR
 export OPENCLAW_GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
-export OPENCLAW_BRIDGE_PORT="${OPENCLAW_BRIDGE_PORT:-18790}"
 export OPENCLAW_GATEWAY_BIND="${OPENCLAW_GATEWAY_BIND:-lan}"
 export OPENCLAW_IMAGE="$IMAGE_NAME"
 export OPENCLAW_DOCKER_APT_PACKAGES="${OPENCLAW_DOCKER_APT_PACKAGES:-}"
 export OPENCLAW_EXTENSIONS="${OPENCLAW_EXTENSIONS:-}"
+export OPENCLAW_DOCKER_APT_UPGRADE="${OPENCLAW_DOCKER_APT_UPGRADE:-0}"
+export OPENCLAW_BUILD_UI="${OPENCLAW_BUILD_UI:-1}"
+export OPENCLAW_BUILD_QA="${OPENCLAW_BUILD_QA:-0}"
+export OPENCLAW_INSTALL_BROWSER="${OPENCLAW_INSTALL_BROWSER:-1}"
 export OPENCLAW_EXTRA_MOUNTS="$EXTRA_MOUNTS"
 export OPENCLAW_HOME_VOLUME="$HOME_VOLUME_NAME"
 export OPENCLAW_ALLOW_INSECURE_PRIVATE_WS="${OPENCLAW_ALLOW_INSECURE_PRIVATE_WS:-}"
@@ -456,7 +536,6 @@ upsert_env "$ENV_FILE" \
   OPENCLAW_CONFIG_DIR \
   OPENCLAW_WORKSPACE_DIR \
   OPENCLAW_GATEWAY_PORT \
-  OPENCLAW_BRIDGE_PORT \
   OPENCLAW_GATEWAY_BIND \
   OPENCLAW_GATEWAY_TOKEN \
   OPENCLAW_IMAGE \
@@ -464,6 +543,10 @@ upsert_env "$ENV_FILE" \
   OPENCLAW_HOME_VOLUME \
   OPENCLAW_DOCKER_APT_PACKAGES \
   OPENCLAW_EXTENSIONS \
+  OPENCLAW_DOCKER_APT_UPGRADE \
+  OPENCLAW_BUILD_UI \
+  OPENCLAW_BUILD_QA \
+  OPENCLAW_INSTALL_BROWSER \
   OPENCLAW_SANDBOX \
   OPENCLAW_DOCKER_SOCKET \
   DOCKER_GID \
@@ -476,6 +559,10 @@ if [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
   run_docker_build \
     --build-arg "OPENCLAW_DOCKER_APT_PACKAGES=${OPENCLAW_DOCKER_APT_PACKAGES}" \
     --build-arg "OPENCLAW_EXTENSIONS=${OPENCLAW_EXTENSIONS}" \
+    --build-arg "OPENCLAW_DOCKER_APT_UPGRADE=${OPENCLAW_DOCKER_APT_UPGRADE:-0}" \
+    --build-arg "OPENCLAW_BUILD_UI=${OPENCLAW_BUILD_UI:-0}" \
+    --build-arg "OPENCLAW_BUILD_QA=${OPENCLAW_BUILD_QA:-0}" \
+    --build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER:-}" \
     --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
     -t "$IMAGE_NAME" \
     -f "$ROOT_DIR/Dockerfile" \
@@ -518,6 +605,7 @@ run_prestart_cli onboard --mode local --no-install-daemon
 echo ""
 echo "==> Docker gateway defaults"
 sync_gateway_config
+sync_web_routing_config
 
 echo ""
 echo "==> Provider setup (optional)"
@@ -531,7 +619,7 @@ echo "Docs: https://docs.openclaw.ai/channels"
 
 echo ""
 echo "==> Starting gateway"
-docker compose "${COMPOSE_ARGS[@]}" up -d openclaw-gateway
+docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate openclaw-gateway
 
 # --- Sandbox setup (opt-in via OPENCLAW_SANDBOX=1) ---
 if [[ -n "$SANDBOX_ENABLED" ]]; then

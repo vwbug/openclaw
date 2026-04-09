@@ -2,8 +2,9 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { resolveManifestContractOwnerPluginId } from "../../plugins/manifest-registry.js";
 import type { RuntimeWebSearchMetadata } from "../../secrets/runtime-web-tools.types.js";
 import {
-  resolveWebSearchDefinition,
+  resolveWebSearchDefinitionForToolUi,
   resolveWebSearchProviderId,
+  runWebSearch,
 } from "../../web-search/runtime.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult } from "./common.js";
@@ -16,7 +17,7 @@ export function createWebSearchTool(options?: {
 }): AnyAgentTool | null {
   const runtimeProviderId =
     options?.runtimeWebSearch?.selectedProvider ?? options?.runtimeWebSearch?.providerConfigured;
-  const resolved = resolveWebSearchDefinition({
+  const resolved = resolveWebSearchDefinitionForToolUi({
     ...options,
     preferRuntimeProviders:
       Boolean(runtimeProviderId) &&
@@ -36,7 +37,19 @@ export function createWebSearchTool(options?: {
     name: "web_search",
     description: resolved.definition.description,
     parameters: resolved.definition.parameters,
-    execute: async (_toolCallId, args) => jsonResult(await resolved.definition.execute(args)),
+    execute: async (_toolCallId, args) => {
+      const { provider, result } = await runWebSearch({
+        config: options?.config,
+        sandboxed: options?.sandboxed,
+        runtimeWebSearch: options?.runtimeWebSearch,
+        args: args as Record<string, unknown>,
+      });
+      const merged =
+        typeof result.provider === "string" && result.provider.trim()
+          ? result
+          : { ...result, provider };
+      return jsonResult(merged);
+    },
   };
 }
 
