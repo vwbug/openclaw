@@ -231,6 +231,58 @@
       }
       .trace-panel-static .trace-panel-body { padding: 12px; border-bottom: none; }
       .trace-panel-body { padding: 12px; }
+      .trace-bottom-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin-bottom: 12px;
+        align-items: stretch;
+      }
+      @media (max-width: 900px) {
+        .trace-bottom-row {
+          grid-template-columns: 1fr;
+        }
+      }
+      .trace-panel-static .trace-panel-header.trace-panel-header-rich {
+        align-items: flex-start;
+      }
+      .trace-panel-static .trace-panel-title-block {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .trace-panel-static .trace-panel-title {
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--text);
+      }
+      .trace-panel-static .trace-panel-kicker {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .trace-panel-static .trace-panel-desc {
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.4;
+        padding: 0 12px 10px;
+        border-bottom: 1px solid var(--line);
+      }
+      .trace-panel-static .trace-panel-header.trace-panel-header-rich {
+        border-bottom: none;
+      }
+      .trace-panel-static .json-pre-scroll {
+        margin: 0;
+        max-height: 360px;
+        overflow: auto;
+      }
+      .trace-panel-static pre.text-pre-scroll {
+        margin: 0;
+        max-height: 360px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
       pre.json-pre {
         margin: 0;
         font-size: 12px;
@@ -528,6 +580,8 @@
               }
             : {});
         const specJson = JSON.stringify(specPayload, null, 2);
+        const specDesignInputJson = JSON.stringify(extract.specDesignInput ?? {}, null, 2);
+        const specDesignInputLineCount = specDesignInputJson.split("\n").length;
         const toolStepsJson = JSON.stringify(run.events ?? [], null, 2);
         const rawJsonlText =
           typeof extract.specAgentEnrichment?.rawJsonlExtract?.content === "string"
@@ -776,13 +830,32 @@
 
           <div class="divider"></div>
 
-          <div class="trace-panel-static">
-            <div class="trace-panel-header">
-              <span>Flat copy-paste summary</span>
-              <button type="button" class="trace-copy-btn" data-trace-copy="flat" aria-label="Copy flat summary">Copy</button>
+          <div class="trace-bottom-row">
+            <div class="trace-panel-static">
+              <div class="trace-panel-header trace-panel-header-rich">
+                <div class="trace-panel-title-block">
+                  <div class="trace-panel-title">SpecDesignInput (${specDesignInputLineCount} lines)</div>
+                  <div class="trace-panel-kicker">Distilled spec input</div>
+                </div>
+                <button type="button" class="trace-copy-btn" data-trace-copy="specDesignInput" aria-label="Copy SpecDesignInput JSON">Copy</button>
+              </div>
+              <div class="trace-panel-desc">Lean tool catalog, field resolution, and decision patterns for tool/skill spec authoring.</div>
+              <div class="trace-panel-body">
+                <pre class="json-pre json-pre-scroll">${escapeHtml(specDesignInputJson)}</pre>
+              </div>
             </div>
-            <div class="trace-panel-body">
-              <textarea readonly style="min-height:260px">${escapeHtml(extract.summary)}</textarea>
+            <div class="trace-panel-static">
+              <div class="trace-panel-header trace-panel-header-rich">
+                <div class="trace-panel-title-block">
+                  <div class="trace-panel-title">Flat copy-paste summary</div>
+                  <div class="trace-panel-kicker">Plain-text run digest</div>
+                </div>
+                <button type="button" class="trace-copy-btn" data-trace-copy="flat" aria-label="Copy flat summary">Copy</button>
+              </div>
+              <div class="trace-panel-desc">TraceSummary sections and key fields in one paste-friendly block for notes, tickets, or email.</div>
+              <div class="trace-panel-body">
+                <pre class="json-pre text-pre-scroll">${escapeHtml(extract.summary)}</pre>
+              </div>
             </div>
           </div>
         `;
@@ -796,6 +869,7 @@
           review: reviewJson,
           toolSteps: toolStepsJson,
           specAgent: specJson,
+          specDesignInput: specDesignInputJson,
           jsonl: rawJsonlText,
           flat: extract.summary ?? "",
         };
@@ -809,6 +883,7 @@
           review: "human review JSON",
           toolSteps: "tool steps JSON",
           specAgent: "SpecAgent contract",
+          specDesignInput: "SpecDesignInput",
           jsonl: "JSONL extract",
           flat: "flat summary",
         };

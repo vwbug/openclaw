@@ -2026,6 +2026,287 @@ function buildRunJsonl(run) {
   return run.events.map((event) => JSON.stringify(event)).join("\n");
 }
 
+const SPEC_DESIGN_INPUT_SCHEMA_VERSION = "openclaw.specDesignInput.v1";
+
+/**
+ * @param {unknown} step
+ * @returns {number | null}
+ */
+function parseStepTimestampMs(step) {
+  if (!step || typeof step !== "object") {
+    return null;
+  }
+  const ts = /** @type {{ timestamp?: unknown }} */ (step).timestamp;
+  if (typeof ts !== "string") {
+    return null;
+  }
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * @param {unknown} step
+ * @returns {boolean}
+ */
+function isToolTraceStepFailure(step) {
+  if (!step || typeof step !== "object") {
+    return true;
+  }
+  const s = /** @type {{ status?: unknown; result_state?: unknown }} */ (step);
+  if (typeof s.status === "string" && s.status !== "completed") {
+    return true;
+  }
+  const rs = s.result_state;
+  if (rs === "no_results" || rs === "http_error" || rs === "parse_error") {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {unknown[]} steps
+ * @returns {Map<string, number[]>}
+ */
+function collectInterStepDurationsByTool(steps) {
+  /** @type {Map<string, number[]>} */
+  const byTool = new Map();
+  for (let i = 0; i < steps.length - 1; i++) {
+    const a = steps[i];
+    const b = steps[i + 1];
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") {
+      continue;
+    }
+    const toolA = /** @type {{ tool?: unknown }} */ (a).tool;
+    const toolB = /** @type {{ tool?: unknown }} */ (b).tool;
+    const ta = typeof toolA === "string" && toolA.trim() ? toolA.trim() : "unknown";
+    const tb = typeof toolB === "string" && toolB.trim() ? toolB.trim() : "unknown";
+    if (ta !== tb) {
+      continue;
+    }
+    const t0 = parseStepTimestampMs(a);
+    const t1 = parseStepTimestampMs(b);
+    if (t0 == null || t1 == null || t1 <= t0) {
+      continue;
+    }
+    const list = byTool.get(ta) ?? [];
+    list.push(t1 - t0);
+    byTool.set(ta, list);
+  }
+  return byTool;
+}
+
+/**
+ * @param {number[]} values
+ * @returns {number | null}
+ */
+function meanPositive(values) {
+  if (!values.length) {
+    return null;
+  }
+  const sum = values.reduce((acc, n) => acc + n, 0);
+  return Math.round(sum / values.length);
+}
+
+/**
+ * Deterministic distillation of a SpecAgent enrichment export for tool/skill spec authoring.
+ * @param {Record<string, unknown> | null | undefined} specAgentPayload Output of {@link buildSpecAgentEnrichmentExport}
+ */
+function buildSpecDesignInput(specAgentPayload) {
+  const generatedAt = new Date().toISOString();
+  if (!specAgentPayload || typeof specAgentPayload !== "object") {
+    return {
+      schemaVersion: SPEC_DESIGN_INPUT_SCHEMA_VERSION,
+      generatedAt,
+      source_run: null,
+      tool_catalog: [],
+      traceSummary: null,
+      builder_summary: null,
+      field_resolution: {},
+      conflicts: [],
+      resolution_summary: {},
+      cross_source_confirmations: [],
+      decision_log_patterns: [],
+      candidate_lifecycle_funnel: null,
+      stats: {
+        original_step_count: 0,
+        distilled_tool_types: 0,
+        original_decision_count: 0,
+        distilled_decision_types: 0,
+        compression_ratio: "—",
+      },
+    };
+  }
+
+  const run =
+    /** @type {{ runId?: unknown; contractorId?: unknown; startedAt?: unknown; endedAt?: unknown }} */ (
+      specAgentPayload.run ?? {}
+    );
+  const enrichment = /** @type {Record<string, unknown>} */ (specAgentPayload.enrichment ?? {});
+  const toolTrace = /** @type {{ steps?: unknown[] }} */ (enrichment.toolTrace ?? {});
+  const steps = Array.isArray(toolTrace.steps) ? toolTrace.steps : [];
+  const durationByTool = collectInterStepDurationsByTool(steps);
+
+  /** @type {Map<string, unknown[]>} */
+  const byTool = new Map();
+  for (const step of steps) {
+    if (!step || typeof step !== "object") {
+      continue;
+    }
+    const t = /** @type {{ tool?: unknown }} */ (step).tool;
+    const key = typeof t === "string" && t.trim() ? t.trim() : "unknown";
+    if (!byTool.has(key)) {
+      byTool.set(key, []);
+    }
+    byTool.get(key)?.push(step);
+  }
+
+  const toolKeys = [...byTool.keys()].toSorted((a, b) => String(a).localeCompare(String(b)));
+  /** @type {Array<{ tool: string; example_step: unknown; usage: { total: number; success: number; failure: number; avg_duration_ms: number | null } }>} */
+  const tool_catalog = [];
+  for (const tool of toolKeys) {
+    const list = byTool.get(tool) ?? [];
+    const total = list.length;
+    const failure = list.filter((s) => isToolTraceStepFailure(s)).length;
+    const success = total - failure;
+    const example_step = list.find((s) => !isToolTraceStepFailure(s)) ?? list[0] ?? null;
+    const avg_duration_ms = meanPositive(durationByTool.get(tool) ?? []);
+    tool_catalog.push({
+      tool,
+      example_step,
+      usage: { total, success, failure, avg_duration_ms },
+    });
+  }
+
+  const decisionLogRaw = enrichment.decision_log;
+  const decisionLog = Array.isArray(decisionLogRaw) ? decisionLogRaw : [];
+  /** @type {Map<string, unknown[]>} */
+  const decisionsByType = new Map();
+  for (const d of decisionLog) {
+    if (!d || typeof d !== "object") {
+      continue;
+    }
+    const dt =
+      typeof (/** @type {{ decision_type?: unknown }} */ (d).decision_type) === "string"
+        ? /** @type {{ decision_type: string }} */ (d).decision_type
+        : "unknown";
+    if (!decisionsByType.has(dt)) {
+      decisionsByType.set(dt, []);
+    }
+    decisionsByType.get(dt)?.push(d);
+  }
+  const decisionTypes = [...decisionsByType.keys()].toSorted((a, b) =>
+    String(a).localeCompare(String(b)),
+  );
+  const decision_log_patterns = decisionTypes.map((decision_type) => {
+    const list = decisionsByType.get(decision_type) ?? [];
+    return {
+      decision_type,
+      example: list[0] ?? null,
+      count: list.length,
+    };
+  });
+
+  const original_step_count = steps.length;
+  const distilled_tool_types = tool_catalog.length;
+  const original_decision_count = decisionLog.length;
+  const distilled_decision_types = decision_log_patterns.length;
+  const compression_ratio =
+    distilled_tool_types > 0
+      ? `~${Math.max(1, Math.round(original_step_count / distilled_tool_types))}x`
+      : "—";
+
+  const rawTraceSummary =
+    enrichment.traceSummary && typeof enrichment.traceSummary === "object"
+      ? /** @type {Record<string, unknown>} */ (enrichment.traceSummary)
+      : null;
+
+  let trimmedTraceSummary = rawTraceSummary;
+  if (rawTraceSummary) {
+    const { builder_summary: _bs, ...rest } = rawTraceSummary;
+    const qe = rest.query_effectiveness;
+    if (Array.isArray(qe)) {
+      rest.query_effectiveness = qe.filter(
+        (entry) =>
+          entry &&
+          typeof entry === "object" &&
+          /** @type {{ produced_candidate_count?: unknown }} */ (entry).produced_candidate_count !==
+            0,
+      );
+    }
+    trimmedTraceSummary = rest;
+  }
+
+  const rawPools =
+    enrichment.candidate_pools && typeof enrichment.candidate_pools === "object"
+      ? /** @type {Record<string, unknown>} */ (enrichment.candidate_pools)
+      : null;
+
+  let trimmedPools = rawPools;
+  if (rawPools) {
+    /** @type {Record<string, unknown>} */
+    const cleaned = {};
+    for (const [key, pool] of Object.entries(rawPools)) {
+      if (!pool || typeof pool !== "object") {
+        cleaned[key] = pool;
+        continue;
+      }
+      const p = /** @type {Record<string, unknown>} */ (pool);
+      if (Array.isArray(p.values)) {
+        const seen = new Set();
+        p.values = p.values.filter((entry) => {
+          if (!entry || typeof entry !== "object") {
+            return true;
+          }
+          const v = /** @type {{ value?: unknown }} */ (entry).value;
+          const k = typeof v === "string" ? v : JSON.stringify(v);
+          if (seen.has(k)) {
+            return false;
+          }
+          seen.add(k);
+          return true;
+        });
+      }
+      if (Array.isArray(p.raw_discovered_candidates)) {
+        p.raw_discovered_candidates = [...new Set(p.raw_discovered_candidates)];
+      }
+      if (Array.isArray(p.canonical_candidates)) {
+        p.canonical_candidates = [...new Set(p.canonical_candidates)];
+      }
+      cleaned[key] = p;
+    }
+    trimmedPools = cleaned;
+  }
+
+  return {
+    schemaVersion: SPEC_DESIGN_INPUT_SCHEMA_VERSION,
+    generatedAt,
+    source_run: {
+      runId: typeof run.runId === "string" ? run.runId : null,
+      contractorId: typeof run.contractorId === "string" ? run.contractorId : null,
+      startedAt: typeof run.startedAt === "string" ? run.startedAt : null,
+      endedAt: typeof run.endedAt === "string" ? run.endedAt : null,
+    },
+    tool_catalog,
+    traceSummary: trimmedTraceSummary,
+    builder_summary: enrichment.builder_summary ?? null,
+    field_resolution: enrichment.field_resolution ?? {},
+    conflicts: Array.isArray(enrichment.conflicts) ? enrichment.conflicts : [],
+    resolution_summary: enrichment.resolution_summary ?? {},
+    cross_source_confirmations: Array.isArray(enrichment.cross_source_confirmations)
+      ? enrichment.cross_source_confirmations
+      : [],
+    decision_log_patterns,
+    candidate_lifecycle_funnel: trimmedPools,
+    stats: {
+      original_step_count,
+      distilled_tool_types,
+      original_decision_count,
+      distilled_decision_types,
+      compression_ratio,
+    },
+  };
+}
+
 /**
  * Single-run payload for external SpecAgent consumers.
  * @param {ReturnType<typeof attachEnrichment>} run
@@ -2070,10 +2351,6 @@ function buildSpecAgentEnrichmentExport(run) {
       reviewed_by_human: run.enrichment?.reviewed_by_human ?? false,
       review_status: run.enrichment?.review_status ?? "pending",
       review_notes: run.enrichment?.review_notes ?? "",
-    },
-    rawJsonlExtract: {
-      archivalOnly: true,
-      content: buildRunJsonl(run),
     },
   };
 }
@@ -2407,12 +2684,14 @@ async function handleApi(req, res, pathname, searchParams) {
       return;
     }
     if (action === "extract") {
+      const specAgentEnrichment = buildSpecAgentEnrichmentExport(run);
       sendJson(res, 200, {
         runId: run.runId,
         entryId: run.entryId ?? run.runId,
         jsonl: buildRunJsonl(run),
         summary: buildCopySummary(run),
-        specAgentEnrichment: buildSpecAgentEnrichmentExport(run),
+        specAgentEnrichment,
+        specDesignInput: buildSpecDesignInput(specAgentEnrichment),
       });
       return;
     }
@@ -2475,8 +2754,10 @@ if (isMain) {
 
 export {
   SPEC_AGENT_ENRICHMENT_SCHEMA_VERSION,
+  SPEC_DESIGN_INPUT_SCHEMA_VERSION,
   attachEnrichment,
   buildSpecAgentEnrichmentExport,
+  buildSpecDesignInput,
   buildTraceSummary,
   parseToolTraceRuns,
   resolveFieldResolutions,
